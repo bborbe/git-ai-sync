@@ -62,10 +62,11 @@ homebrew_casks:
     # first time it is run — after which the same bytes hang in `_dyld_start` at
     # that path while running fine from anywhere else.
     #
-    # `hooks.post.install` (Ruby) is deprecated in favour of `install_steps`, but
-    # `install_steps` is evaluated in the Homebrew::InstallSteps DSL, which has no
-    # `staged_path` — so the strip cannot be expressed there. Keep the working form.
+    # `install_steps` cannot reach `staged_path` as a Ruby method, but Homebrew
+    # expands the template token `{{staged_path}}` in step arguments, and
+    # GoReleaser's `.StagedPath` renders exactly that token. `must_succeed: false`
+    # is required because `xattr -d` exits 1 when the attribute is absent.
     hooks:
       post:
-        install: |
-          system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/git-ai-sync"]
+        install_steps: |
+          run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/git-ai-sync"], must_succeed: false
