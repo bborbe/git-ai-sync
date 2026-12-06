@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.20.3
 
 - fix: emit the Homebrew cask quarantine strip as `install_steps` using the `{{staged_path}}` token, so `brew install --cask git-ai-sync` stops printing the `postflight` deprecation warning
 
