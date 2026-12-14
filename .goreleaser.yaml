@@ -17,6 +17,15 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/bborbe/git-ai-sync/internal/version.Version={{ .Tag }}
+    # Sign the Darwin binary before it is archived, so the archive holds signed
+    # bytes and the checksum and the cask hash are computed from that archive.
+    # The linux_* targets exit 0 unsigned inside the script. The identifier is
+    # fixed (`de.bborbe.git-ai-sync`) and must never carry a version,
+    # architecture or pid — TCC keys its grant on the certificate leaf plus this
+    # identifier, so a per-build value would drop the grant on every release.
+    hooks:
+      post:
+        - cmd: 'sh scripts/sign-darwin.sh "{{ .Target }}" "{{ .Path }}" de.bborbe.git-ai-sync'
 
 archives:
   - id: git-ai-sync
@@ -57,10 +66,13 @@ homebrew_casks:
     commit_author:
       name: goreleaser-bot
       email: goreleaser@benjamin-borbe.de
-    # The binary is unsigned. Without this strip every install lands a quarantined
-    # binary, and macOS records an execution verdict against its Caskroom path the
-    # first time it is run — after which the same bytes hang in `_dyld_start` at
-    # that path while running fine from anywhere else.
+    # The Darwin binary is signed with the local `bborbe local codesign`
+    # certificate (see scripts/sign-darwin.sh), but that certificate is
+    # self-signed rather than notarized, so a quarantined download is still
+    # blocked. Without this strip every install lands a quarantined binary, and
+    # macOS records an execution verdict against its Caskroom path the first time
+    # it is run — after which the same bytes hang in `_dyld_start` at that path
+    # while running fine from anywhere else.
     #
     # `install_steps` cannot reach `staged_path` as a Ruby method, but Homebrew
     # expands the template token `{{staged_path}}` in step arguments, and
