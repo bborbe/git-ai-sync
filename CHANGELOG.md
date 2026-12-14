@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.21.0
 
 - feat: **sign the Darwin release binary with a stable identity.** `.goreleaser.yaml` gains a `builds[].hooks.post` step (`scripts/sign-darwin.sh`) that signs each Darwin target with the `bborbe local codesign` certificate and the fixed identifier `de.bborbe.git-ai-sync`, before archiving, so the cask installs a cert-keyed binary whose designated requirement (`identifier "de.bborbe.git-ai-sync" and certificate leaf = H"21185e9c…"`) is identical across releases instead of a per-build `cdhash`. The release now runs locally via `scripts/release.sh`, which refuses to build when the signing identity is absent from the login keychain; the GitHub Actions release workflow is removed because a CI runner holds no signing key.
 
