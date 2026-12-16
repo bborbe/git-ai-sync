@@ -192,6 +192,7 @@ func loop(
 			CommitPrefix:  commitPrefix,
 			PullWhenClean: true,
 			Clock:         clk,
+			Logger:        logger,
 		})
 		if err != nil {
 			if stderrors.Is(err, git.ErrConflict) {

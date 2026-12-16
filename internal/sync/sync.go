@@ -4,6 +4,7 @@ package sync
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/bborbe/errors"
@@ -18,6 +19,7 @@ type Options struct {
 	CommitPrefix  string
 	PullWhenClean bool
 	Clock         clock.Clock
+	Logger        *slog.Logger
 }
 
 // Result reports what a cycle did. CommitErr is set when the commit was refused;
@@ -35,13 +37,44 @@ type Result struct {
 	NoChanges bool
 }
 
-// Run performs one sync cycle.
+// Run performs one sync cycle. A stale .git/index.lock is cleared before the
+// cycle starts, and a cycle that still fails on the lock clears it and retries
+// once, so a killed git process cannot wedge the repository.
 func Run(ctx context.Context, repo string, opts Options) (Result, error) {
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	clk := opts.Clock
+	if clk == nil {
+		clk = clock.New()
+	}
 	// A repository that is still mid-merge or mid-rebase is handed back to the
 	// conflict resolver. Staging here would commit conflict markers, and a repo
 	// whose conflicts are all resolved and staged still needs its continue step.
 	if git.IsInMerge(repo) || git.IsInRebase(repo) {
 		return Result{}, errors.Wrapf(ctx, git.ErrConflict, "repository is still in a conflict state")
+	}
+	result, err := runOnce(ctx, repo, opts, logger, clk)
+	if err != nil && git.IsIndexLockError(err) {
+		removed, clearErr := git.ClearStaleIndexLock(ctx, repo, clk.Now(), 0)
+		if clearErr != nil {
+			return result, errors.Wrapf(ctx, clearErr, "clear index lock after %v", err)
+		}
+		if removed {
+			logger.Warn("removed stale index lock after lock error", "repo", repo)
+			return runOnce(ctx, repo, opts, logger, clk)
+		}
+	}
+	return result, err
+}
+
+func runOnce(ctx context.Context, repo string, opts Options, logger *slog.Logger, clk clock.Clock) (Result, error) {
+	removed, err := git.ClearStaleIndexLock(ctx, repo, clk.Now(), git.IndexLockAge)
+	if err != nil {
+		logger.Warn("stale index lock check failed", "repo", repo, "error", err)
+	} else if removed {
+		logger.Warn("removed stale index lock", "repo", repo)
 	}
 	dirty, err := git.HasChanges(ctx, repo)
 	if err != nil {

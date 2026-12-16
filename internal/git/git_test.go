@@ -527,3 +527,85 @@ func TestCommitPathsHookRefusal(t *testing.T) {
 		t.Errorf("refused path is no longer staged: %q", got)
 	}
 }
+
+func TestClearStaleIndexLockRemovesStale(t *testing.T) {
+	f := newFixture(t)
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatalf("write index.lock: %v", err)
+	}
+	now := time.Now()
+	staleTime := now.Add(-2 * time.Minute)
+	if err := os.Chtimes(lock, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+
+	removed, err := ClearStaleIndexLock(context.Background(), f.clone, now, IndexLockAge)
+	if err != nil {
+		t.Fatalf("ClearStaleIndexLock: %v", err)
+	}
+	if !removed {
+		t.Fatal("stale index.lock was not removed")
+	}
+	if _, statErr := os.Stat(lock); !os.IsNotExist(statErr) {
+		t.Errorf("index.lock still exists: %v", statErr)
+	}
+}
+
+func TestClearStaleIndexLockKeepsFresh(t *testing.T) {
+	f := newFixture(t)
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatalf("write index.lock: %v", err)
+	}
+
+	removed, err := ClearStaleIndexLock(context.Background(), f.clone, time.Now(), IndexLockAge)
+	if err != nil {
+		t.Fatalf("ClearStaleIndexLock: %v", err)
+	}
+	if removed {
+		t.Error("fresh index.lock was removed")
+	}
+	if _, statErr := os.Stat(lock); statErr != nil {
+		t.Errorf("fresh index.lock missing: %v", statErr)
+	}
+}
+
+func TestClearStaleIndexLockKeepsHeldLock(t *testing.T) {
+	f := newFixture(t)
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatalf("open index.lock: %v", err)
+	}
+	defer func() { _ = file.Close() }()
+	now := time.Now()
+	staleTime := now.Add(-2 * time.Minute)
+	if err := os.Chtimes(lock, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+
+	removed, err := ClearStaleIndexLock(context.Background(), f.clone, now, IndexLockAge)
+	if err != nil {
+		t.Fatalf("ClearStaleIndexLock: %v", err)
+	}
+	if removed {
+		t.Error("held index.lock was removed")
+	}
+	if _, statErr := os.Stat(lock); statErr != nil {
+		t.Errorf("held index.lock missing: %v", statErr)
+	}
+}
+
+func TestIsIndexLockError(t *testing.T) {
+	lockErr := stderrors.New("git add .: fatal: Unable to create '/vault/.git/index.lock': File exists.")
+	if !IsIndexLockError(lockErr) {
+		t.Error("index.lock error not recognised")
+	}
+	if IsIndexLockError(stderrors.New("git add .: fatal: something else")) {
+		t.Error("unrelated error recognised as index.lock error")
+	}
+	if IsIndexLockError(nil) {
+		t.Error("nil error recognised as index.lock error")
+	}
+}
