@@ -319,6 +319,72 @@ func RevParse(ctx context.Context, repo string, ref string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// IndexLockAge is the minimum age a .git/index.lock must reach before
+// ClearStaleIndexLock treats it as stale. A younger lock may belong to a git
+// command that is still running, so it is left alone; the holder check is the
+// second guard.
+const IndexLockAge = 60 * time.Second
+
+// IsIndexLockError reports whether err is git refusing to create
+// .git/index.lock because the file already exists.
+func IsIndexLockError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	return strings.Contains(message, "index.lock") && strings.Contains(message, "File exists")
+}
+
+// ClearStaleIndexLock removes .git/index.lock when it is stale: older than
+// maxAge and not held open by any process (lsof -t reports none). A maxAge of
+// zero skips the age check and still requires no holder. It reports whether a
+// lock was removed.
+//
+// Removal renames the lock aside before unlinking it: a plain unlink can fail
+// with EPERM where a rename succeeds (observed on a vault lock 2026-12-14), and
+// the rename already frees the path git needs. A leftover .stale file is
+// harmless and is overwritten by the next clear.
+func ClearStaleIndexLock(ctx context.Context, repo string, now time.Time, maxAge time.Duration) (bool, error) {
+	lockPath := filepath.Join(repo, ".git", "index.lock")
+	info, err := os.Stat(lockPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, errors.Wrapf(ctx, err, "stat index lock %s", lockPath)
+	}
+	if maxAge > 0 && now.Sub(info.ModTime()) < maxAge {
+		return false, nil
+	}
+	held, err := indexLockHeld(ctx, lockPath)
+	if err != nil {
+		return false, errors.Wrapf(ctx, err, "check index lock holder %s", lockPath)
+	}
+	if held {
+		return false, nil
+	}
+	stalePath := lockPath + ".stale"
+	if err := os.Rename(lockPath, stalePath); err != nil {
+		return false, errors.Wrapf(ctx, err, "rename stale index lock %s", lockPath)
+	}
+	_ = os.Remove(stalePath)
+	return true, nil
+}
+
+// indexLockHeld reports whether any process holds lockPath open. lsof -t prints
+// the holding pids and exits 1 when no process has the file open.
+func indexLockHeld(ctx context.Context, lockPath string) (bool, error) {
+	out, err := exec.CommandContext(ctx, "lsof", "-t", lockPath).Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if stderrors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, errors.Wrapf(ctx, err, "lsof %s", lockPath)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
+}
+
 func runGit(ctx context.Context, repo string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = repo

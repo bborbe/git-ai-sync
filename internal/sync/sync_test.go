@@ -814,3 +814,66 @@ func TestHookRefusalAllPathsBlocked(t *testing.T) {
 		t.Errorf("Blocked = %v, want empty", result.Blocked)
 	}
 }
+
+func TestRunClearsStaleIndexLock(t *testing.T) {
+	f := newFixture(t)
+	clk := fakeClock()
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatalf("write index.lock: %v", err)
+	}
+	staleTime := clk.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(lock, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	writeFile(t, f.clone, "note.md", "hello\nlocal edit\n")
+
+	result, err := Run(context.Background(), f.clone, Options{
+		Strategy:      git.StrategyMerge,
+		CommitPrefix:  "auto",
+		PullWhenClean: true,
+		Clock:         clk,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !result.Committed || !result.Pushed {
+		t.Errorf("unexpected result: %+v", result)
+	}
+	if _, statErr := os.Stat(lock); !os.IsNotExist(statErr) {
+		t.Errorf("index.lock still exists: %v", statErr)
+	}
+	if got := runGit(t, f.clone, "status", "--porcelain"); got != "" {
+		t.Errorf("worktree not clean: %q", got)
+	}
+}
+
+func TestRunRetriesAfterIndexLockError(t *testing.T) {
+	f := newFixture(t)
+	clk := fakeClock()
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatalf("write index.lock: %v", err)
+	}
+	fresh := clk.Now()
+	if err := os.Chtimes(lock, fresh, fresh); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	writeFile(t, f.clone, "note.md", "hello\nlocal edit\n")
+
+	result, err := Run(context.Background(), f.clone, Options{
+		Strategy:      git.StrategyMerge,
+		CommitPrefix:  "auto",
+		PullWhenClean: true,
+		Clock:         clk,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !result.Committed || !result.Pushed {
+		t.Errorf("unexpected result: %+v", result)
+	}
+	if _, statErr := os.Stat(lock); !os.IsNotExist(statErr) {
+		t.Errorf("index.lock still exists: %v", statErr)
+	}
+}

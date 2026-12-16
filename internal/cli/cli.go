@@ -333,6 +333,7 @@ func newSyncCommand(ctx context.Context) *cobra.Command {
 				CommitPrefix:  cfg.CommitPrefix,
 				PullWhenClean: false,
 				Clock:         clock.New(),
+				Logger:        logger,
 			})
 			if err != nil {
 				logger.Error(fmt.Sprintf("sync failed: %v", err))
