@@ -552,6 +552,35 @@ func TestClearStaleIndexLockRemovesStale(t *testing.T) {
 	}
 }
 
+func TestClearStaleIndexLockTreatsVanishedLockAsCleared(t *testing.T) {
+	f := newFixture(t)
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatalf("write index.lock: %v", err)
+	}
+	now := time.Now()
+	staleTime := now.Add(-2 * time.Minute)
+	if err := os.Chtimes(lock, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	origRename := renameFile
+	renameFile = func(oldpath, newpath string) error {
+		if err := os.Remove(oldpath); err != nil {
+			return err
+		}
+		return origRename(oldpath, newpath)
+	}
+	defer func() { renameFile = origRename }()
+
+	removed, err := ClearStaleIndexLock(context.Background(), f.clone, now, IndexLockAge)
+	if err != nil {
+		t.Fatalf("ClearStaleIndexLock: %v", err)
+	}
+	if !removed {
+		t.Error("vanished index.lock was not treated as cleared")
+	}
+}
+
 func TestClearStaleIndexLockKeepsFresh(t *testing.T) {
 	f := newFixture(t)
 	lock := filepath.Join(f.clone, ".git", "index.lock")
