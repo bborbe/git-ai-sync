@@ -335,6 +335,10 @@ func IsIndexLockError(err error) bool {
 	return strings.Contains(message, "index.lock") && strings.Contains(message, "File exists")
 }
 
+// renameFile is os.Rename, swapped in tests to simulate a lock vanishing
+// between the stat check and the rename.
+var renameFile = os.Rename
+
 // ClearStaleIndexLock removes .git/index.lock when it is stale: older than
 // maxAge and not held open by any process (lsof -t reports none). A maxAge of
 // zero skips the age check and still requires no holder. It reports whether a
@@ -343,7 +347,9 @@ func IsIndexLockError(err error) bool {
 // Removal renames the lock aside before unlinking it: a plain unlink can fail
 // with EPERM where a rename succeeds (observed on a vault lock 2026-12-14), and
 // the rename already frees the path git needs. A leftover .stale file is
-// harmless and is overwritten by the next clear.
+// harmless and is overwritten by the next clear. If the lock disappears before
+// the rename (another process cleared it concurrently), the path git needs is
+// already free and the call reports the lock as cleared.
 func ClearStaleIndexLock(ctx context.Context, repo string, now time.Time, maxAge time.Duration) (bool, error) {
 	lockPath := filepath.Join(repo, ".git", "index.lock")
 	info, err := os.Stat(lockPath)
@@ -364,7 +370,10 @@ func ClearStaleIndexLock(ctx context.Context, repo string, now time.Time, maxAge
 		return false, nil
 	}
 	stalePath := lockPath + ".stale"
-	if err := os.Rename(lockPath, stalePath); err != nil {
+	if err := renameFile(lockPath, stalePath); err != nil {
+		if os.IsNotExist(err) {
+			return true, nil
+		}
 		return false, errors.Wrapf(ctx, err, "rename stale index lock %s", lockPath)
 	}
 	_ = os.Remove(stalePath)
