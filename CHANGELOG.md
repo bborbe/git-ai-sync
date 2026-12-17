@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.21.3
 
 - fix: treat a stale `.git/index.lock` that vanishes between the stat check and the rename as already cleared, instead of failing with `rename … no such file or directory` and logging an index.lock error
 
