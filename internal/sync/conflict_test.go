@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bborbe/git-ai-sync/internal/git"
 )
@@ -157,4 +158,46 @@ func TestResolveConflictsNoConflictedFiles(t *testing.T) {
 	if err := ResolveConflicts(context.Background(), f.clone); err == nil {
 		t.Fatal("ResolveConflicts succeeded on a clean fixture, want an error")
 	}
+}
+
+func TestResolveConflictsClearsStaleIndexLock(t *testing.T) {
+	f := newFixture(t)
+	seedConflict(t, f, "pull", "--no-rebase")
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatalf("write index.lock: %v", err)
+	}
+	staleTime := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(lock, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	writeResponse(t, claudeEnvelope{Type: "result", Subtype: "success", Result: "hello\nlocal edit\nremote edit\n"})
+	writeStub(t, stubResponse())
+
+	if err := ResolveConflicts(context.Background(), f.clone); err != nil {
+		t.Fatalf("ResolveConflicts: %v", err)
+	}
+	if _, statErr := os.Stat(lock); !os.IsNotExist(statErr) {
+		t.Errorf("index.lock still exists: %v", statErr)
+	}
+	assertCleanAndPushed(t, f)
+}
+
+func TestResolveConflictsRetriesAfterIndexLockError(t *testing.T) {
+	f := newFixture(t)
+	seedConflict(t, f, "pull", "--no-rebase")
+	t.Setenv("GIT_AI_SYNC_TEST_REPO", f.clone)
+	writeResponse(t, claudeEnvelope{Type: "result", Subtype: "success", Result: "hello\nlocal edit\nremote edit\n"})
+	// The stub creates a fresh index.lock during resolution, after the
+	// pre-cycle clear, so the first staging attempt fails on the lock.
+	writeStub(t, "touch \"$GIT_AI_SYNC_TEST_REPO/.git/index.lock\"\n"+stubResponse())
+
+	if err := ResolveConflicts(context.Background(), f.clone); err != nil {
+		t.Fatalf("ResolveConflicts: %v", err)
+	}
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	if _, statErr := os.Stat(lock); !os.IsNotExist(statErr) {
+		t.Errorf("index.lock still exists: %v", statErr)
+	}
+	assertCleanAndPushed(t, f)
 }
