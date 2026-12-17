@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/bborbe/errors"
 
@@ -38,8 +39,10 @@ type Result struct {
 }
 
 // Run performs one sync cycle. A stale .git/index.lock is cleared before the
-// cycle starts, and a cycle that still fails on the lock clears it and retries
-// once, so a killed git process cannot wedge the repository.
+// cycle starts — including when the repository is mid-merge or mid-rebase, so
+// the conflict resolver can stage its resolution — and a cycle that still
+// fails on the lock clears it and retries once, so a killed git process cannot
+// wedge the repository.
 func Run(ctx context.Context, repo string, opts Options) (Result, error) {
 	logger := opts.Logger
 	if logger == nil {
@@ -49,13 +52,14 @@ func Run(ctx context.Context, repo string, opts Options) (Result, error) {
 	if clk == nil {
 		clk = clock.New()
 	}
+	clearStaleLock(ctx, repo, logger, clk.Now(), git.IndexLockAge)
 	// A repository that is still mid-merge or mid-rebase is handed back to the
 	// conflict resolver. Staging here would commit conflict markers, and a repo
 	// whose conflicts are all resolved and staged still needs its continue step.
 	if git.IsInMerge(repo) || git.IsInRebase(repo) {
 		return Result{}, errors.Wrapf(ctx, git.ErrConflict, "repository is still in a conflict state")
 	}
-	result, err := runOnce(ctx, repo, opts, logger, clk)
+	result, err := runOnce(ctx, repo, opts)
 	if err != nil && git.IsIndexLockError(err) {
 		removed, clearErr := git.ClearStaleIndexLock(ctx, repo, clk.Now(), 0)
 		if clearErr != nil {
@@ -63,19 +67,27 @@ func Run(ctx context.Context, repo string, opts Options) (Result, error) {
 		}
 		if removed {
 			logger.Warn("removed stale index lock after lock error", "repo", repo)
-			return runOnce(ctx, repo, opts, logger, clk)
+			return runOnce(ctx, repo, opts)
 		}
 	}
 	return result, err
 }
 
-func runOnce(ctx context.Context, repo string, opts Options, logger *slog.Logger, clk clock.Clock) (Result, error) {
-	removed, err := git.ClearStaleIndexLock(ctx, repo, clk.Now(), git.IndexLockAge)
+// clearStaleLock clears a stale index lock and logs the outcome. It reports
+// whether a lock was removed.
+func clearStaleLock(ctx context.Context, repo string, logger *slog.Logger, now time.Time, maxAge time.Duration) bool {
+	removed, err := git.ClearStaleIndexLock(ctx, repo, now, maxAge)
 	if err != nil {
 		logger.Warn("stale index lock check failed", "repo", repo, "error", err)
-	} else if removed {
+		return false
+	}
+	if removed {
 		logger.Warn("removed stale index lock", "repo", repo)
 	}
+	return removed
+}
+
+func runOnce(ctx context.Context, repo string, opts Options) (Result, error) {
 	dirty, err := git.HasChanges(ctx, repo)
 	if err != nil {
 		return Result{}, err

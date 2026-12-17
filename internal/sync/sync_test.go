@@ -877,3 +877,30 @@ func TestRunRetriesAfterIndexLockError(t *testing.T) {
 		t.Errorf("index.lock still exists: %v", statErr)
 	}
 }
+
+func TestRunClearsStaleIndexLockWhileInMerge(t *testing.T) {
+	f := newFixture(t)
+	seedConflict(t, f, "pull", "--no-rebase")
+	clk := fakeClock()
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatalf("write index.lock: %v", err)
+	}
+	staleTime := clk.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(lock, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+
+	_, err := Run(context.Background(), f.clone, Options{
+		Strategy:      git.StrategyMerge,
+		CommitPrefix:  "auto",
+		PullWhenClean: true,
+		Clock:         clk,
+	})
+	if !stderrors.Is(err, git.ErrConflict) {
+		t.Fatalf("error %v does not wrap git.ErrConflict", err)
+	}
+	if _, statErr := os.Stat(lock); !os.IsNotExist(statErr) {
+		t.Errorf("index.lock still exists: %v", statErr)
+	}
+}

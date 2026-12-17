@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: clear a stale `.git/index.lock` on the merge-conflict path too — before `Run` returns the conflict error and before `ResolveConflicts` stages files — and retry once after an index.lock error
+
 ## v0.21.1
 
 - fix: clear a stale `.git/index.lock` before each sync cycle, and retry once after an index.lock error, when no process holds the lock — a killed git process can no longer wedge a vault's sync
