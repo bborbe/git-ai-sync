@@ -266,6 +266,9 @@ func Uninstall(ctx context.Context, opts Options) error {
 
 	target := fmt.Sprintf("gui/%d/%s", resolved.UID, Label)
 	if out, err := runLaunchctl(ctx, resolved, "bootout", target); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		logger.Warn("launchctl bootout failed", "target", target, "output", strings.TrimSpace(out), "error", err)
 	}
 

@@ -29,18 +29,37 @@ import (
 	"github.com/bborbe/git-ai-sync/internal/watch"
 )
 
+// daemonCommands are the long-running commands for which a signal is a normal
+// shutdown and must exit 0. Every other command exits non-zero when a signal
+// cancels it.
+var daemonCommands = map[string]bool{
+	"watch":     true,
+	"supervise": true,
+}
+
 // Execute wires signal handling, runs the CLI, and exits non-zero on error.
 func Execute() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := Run(ctx, os.Args[1:]); err != nil {
-		if stderrors.Is(err, context.Canceled) {
-			return
-		}
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+	err := Run(ctx, os.Args[1:])
+	if err == nil {
+		return
 	}
+	if isDaemonCommand(os.Args[1:]) && stderrors.Is(err, context.Canceled) {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	os.Exit(1)
+}
+
+// isDaemonCommand reports whether args selects a daemon command whose
+// cancellation is a normal shutdown.
+func isDaemonCommand(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	return daemonCommands[args[0]]
 }
 
 // Run parses args and runs the selected command.
