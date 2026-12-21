@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: stop `git-ai-sync sync` waiting on the pipes a hook inherited when a signal cancels it (`exec.Cmd.WaitDelay`), and exit non-zero when SIGINT or SIGTERM cancels `sync`, `install` or `uninstall` (`watch` and `supervise` still exit 0)
+
 ## v0.21.3
 
 - fix: treat a stale `.git/index.lock` that vanishes between the stat check and the rename as already cleared, instead of failing with `rename … no such file or directory` and logging an index.lock error

@@ -394,9 +394,16 @@ func indexLockHeld(ctx context.Context, lockPath string) (bool, error) {
 	return strings.TrimSpace(string(out)) != "", nil
 }
 
+// gitWaitDelay bounds how long runGit waits on the stdout/stderr pipes after
+// the git process has exited or its context is cancelled. A git hook can
+// inherit those pipes and outlive git, which would otherwise keep
+// CombinedOutput blocked past the cancellation.
+const gitWaitDelay = 200 * time.Millisecond
+
 func runGit(ctx context.Context, repo string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = repo
+	cmd.WaitDelay = gitWaitDelay
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), errors.Wrapf(ctx, err, "git %s: %s", strings.Join(args, " "), string(out))
