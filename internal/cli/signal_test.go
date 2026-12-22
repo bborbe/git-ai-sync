@@ -53,16 +53,74 @@ type signalRun struct {
 	stderr   string
 }
 
-// runUntilSignal starts the binary with stdin left open, waits for it to reach
-// its blocking state, confirms it is still running, sends sig and waits for
-// exit. A process that already exited before the signal is a test failure.
-func runUntilSignal(t *testing.T, sig syscall.Signal, env []string, args ...string) signalRun {
+// syncBuffer is a goroutine-safe output buffer the test can poll while the
+// process is still running.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type proveBlocked func(t *testing.T, stdout, stderr *syncBuffer)
+
+// waitForFile returns a proof that waits until the pid file a stub writes
+// exists and is non-empty: the stub child is running, so the signal handler is
+// installed and the process is blocked on it.
+func waitForFile(path string) proveBlocked {
+	return func(t *testing.T, _, _ *syncBuffer) {
+		t.Helper()
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("pid file %s did not appear within 15s", path)
+	}
+}
+
+// waitForOutput returns a proof that waits until the process logs the given
+// line: it started and installed its signal handler.
+func waitForOutput(needle string) proveBlocked {
+	return func(t *testing.T, _, stderr *syncBuffer) {
+		t.Helper()
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if strings.Contains(stderr.String(), needle) {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("output did not contain %q within 15s; stderr: %s", needle, stderr.String())
+	}
+}
+
+// runUntilSignal starts the binary with stdin left open, waits for proveBlocked
+// to confirm it reached the blocked state (never a bare sleep: a signal sent
+// before the handler is installed kills the process by default and reads as a
+// false pass), sends sig and waits for exit.
+func runUntilSignal(
+	t *testing.T, sig syscall.Signal, env []string, prove proveBlocked, args ...string,
+) signalRun {
 	t.Helper()
 	cmd := exec.Command(cliBinary(t), args...)
 	cmd.Env = env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &syncBuffer{}
+	stderr := &syncBuffer{}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatalf("stdin pipe: %v", err)
@@ -75,7 +133,7 @@ func runUntilSignal(t *testing.T, sig syscall.Signal, env []string, args ...stri
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
-	time.Sleep(time.Second)
+	prove(t, stdout, stderr)
 	select {
 	case err := <-done:
 		t.Fatalf("process exited before signal (%v):\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
@@ -105,6 +163,23 @@ func runUntilSignal(t *testing.T, sig syscall.Signal, env []string, args ...stri
 	}
 }
 
+// runSignalled retries when the process died from the default signal action
+// (exit code -1, handler not installed yet) so that race can never pass and
+// does not flake.
+func runSignalled(
+	t *testing.T, sig syscall.Signal, env []string, prove proveBlocked, args ...string,
+) signalRun {
+	t.Helper()
+	var result signalRun
+	for attempt := 0; attempt < 3; attempt++ {
+		result = runUntilSignal(t, sig, env, prove, args...)
+		if result.exitCode != -1 {
+			return result
+		}
+	}
+	return result
+}
+
 func signalEnv(overrides map[string]string) []string {
 	env := make([]string, 0, len(os.Environ())+len(overrides))
 	for _, kv := range os.Environ() {
@@ -122,8 +197,9 @@ func signalEnv(overrides map[string]string) []string {
 
 func requireNonZeroWithin(t *testing.T, result signalRun, sig syscall.Signal) {
 	t.Helper()
-	if result.exitCode == 0 {
-		t.Errorf("exit status = 0 after %s, want non-zero\nstdout: %s\nstderr: %s", sig, result.stdout, result.stderr)
+	// Exit code -1 is a signal-killed process, not the fix's non-zero exit.
+	if result.exitCode <= 0 {
+		t.Errorf("exit status = %d after %s, want a positive exit code\nstdout: %s\nstderr: %s", result.exitCode, sig, result.stdout, result.stderr)
 	}
 	if result.elapsed >= time.Second {
 		t.Errorf("exit took %v after %s, want under 1s", result.elapsed, sig)
@@ -141,9 +217,9 @@ func requireZeroWithin(t *testing.T, result signalRun, sig syscall.Signal) {
 }
 
 // setupRepoWithHangingHook creates a dirty repository whose pre-commit hook
-// sleeps and holds the pipes git inherited. It returns the repo path and a
-// cleanup func that kills the still-sleeping hook.
-func setupRepoWithHangingHook(t *testing.T) (string, func()) {
+// sleeps and holds the pipes git inherited. It returns the repo path, the hook
+// pid file and a cleanup func that kills the still-sleeping hook.
+func setupRepoWithHangingHook(t *testing.T) (string, string, func()) {
 	t.Helper()
 	dir := t.TempDir()
 	runGit(t, dir, "init")
@@ -163,7 +239,7 @@ func setupRepoWithHangingHook(t *testing.T) (string, func()) {
 	}
 	writeRepoFile(t, dir, "note.md", "changed\n")
 
-	return dir, func() { killPidFile(pidFile) }
+	return dir, pidFile, func() { killPidFile(pidFile) }
 }
 
 // killPidFile kills the process whose pid the stub wrote, so a hanging stub
@@ -181,9 +257,9 @@ func killPidFile(pidFile string) {
 }
 
 // stubSleepingLaunchctl writes a launchctl stub that records its pid and
-// sleeps, holding the pipes of the caller. It returns the bin directory and a
-// cleanup func.
-func stubSleepingLaunchctl(t *testing.T) (string, func()) {
+// sleeps, holding the pipes of the caller. It returns the bin directory, the
+// stub pid file and a cleanup func.
+func stubSleepingLaunchctl(t *testing.T) (string, string, func()) {
 	t.Helper()
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "launchctl.pid")
@@ -191,13 +267,13 @@ func stubSleepingLaunchctl(t *testing.T) (string, func()) {
 	if err := os.WriteFile(filepath.Join(dir, "launchctl"), []byte(script), 0o755); err != nil {
 		t.Fatalf("write launchctl stub: %v", err)
 	}
-	return dir, func() { killPidFile(pidFile) }
+	return dir, pidFile, func() { killPidFile(pidFile) }
 }
 
 func TestSyncStopsOnSignalWhenHookHoldsPipes(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
-			repo, cleanup := setupRepoWithHangingHook(t)
+			repo, pidFile, cleanup := setupRepoWithHangingHook(t)
 			defer cleanup()
 			env := signalEnv(map[string]string{
 				"HOME":                      t.TempDir(),
@@ -207,7 +283,7 @@ func TestSyncStopsOnSignalWhenHookHoldsPipes(t *testing.T) {
 				"GIT_AI_SYNC_STRATEGY":      "",
 				"LOG_LEVEL":                 "",
 			})
-			result := runUntilSignal(t, sig, env, "sync", repo)
+			result := runSignalled(t, sig, env, waitForFile(pidFile), "sync", repo)
 			requireNonZeroWithin(t, result, sig)
 		})
 	}
@@ -217,7 +293,7 @@ func TestInstallStopsOnSignalWaitingOnLaunchctl(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			home := t.TempDir()
-			stubDir, cleanup := stubSleepingLaunchctl(t)
+			stubDir, pidFile, cleanup := stubSleepingLaunchctl(t)
 			defer cleanup()
 			vault := t.TempDir()
 			writeConfig(t, home, fmt.Sprintf("vaults:\n  - %s\n", vault))
@@ -225,7 +301,7 @@ func TestInstallStopsOnSignalWaitingOnLaunchctl(t *testing.T) {
 				"HOME": home,
 				"PATH": stubDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 			})
-			result := runUntilSignal(t, sig, env, "install")
+			result := runSignalled(t, sig, env, waitForFile(pidFile), "install")
 			requireNonZeroWithin(t, result, sig)
 		})
 	}
@@ -235,7 +311,7 @@ func TestUninstallStopsOnSignalWaitingOnLaunchctl(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			home := t.TempDir()
-			stubDir, cleanup := stubSleepingLaunchctl(t)
+			stubDir, pidFile, cleanup := stubSleepingLaunchctl(t)
 			defer cleanup()
 			vault := t.TempDir()
 			writeConfig(t, home, fmt.Sprintf("vaults:\n  - %s\n", vault))
@@ -250,7 +326,7 @@ func TestUninstallStopsOnSignalWaitingOnLaunchctl(t *testing.T) {
 				"HOME": home,
 				"PATH": stubDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 			})
-			result := runUntilSignal(t, sig, env, "uninstall")
+			result := runSignalled(t, sig, env, waitForFile(pidFile), "uninstall")
 			requireNonZeroWithin(t, result, sig)
 		})
 	}
@@ -266,7 +342,7 @@ func TestDaemonCommandsExitZeroOnSignal(t *testing.T) {
 					"HOME":                 t.TempDir(),
 					"GIT_AI_SYNC_INTERVAL": "30",
 				})
-				result := runUntilSignal(t, sig, env, "watch", repo)
+				result := runSignalled(t, sig, env, waitForOutput("Starting watch mode"), "watch", repo)
 				requireZeroWithin(t, result, sig)
 			})
 			t.Run("supervise", func(t *testing.T) {
@@ -277,7 +353,7 @@ func TestDaemonCommandsExitZeroOnSignal(t *testing.T) {
 				env := signalEnv(map[string]string{
 					"HOME": home,
 				})
-				result := runUntilSignal(t, sig, env, "supervise", "--config", configPath)
+				result := runSignalled(t, sig, env, waitForOutput("supervise started"), "supervise", "--config", configPath)
 				requireZeroWithin(t, result, sig)
 			})
 		})
