@@ -165,19 +165,32 @@ func runUntilSignal(
 
 // runSignalled retries when the process died from the default signal action
 // (exit code -1, handler not installed yet) so that race can never pass and
-// does not flake.
+// does not flake. reset runs before every attempt and clears the pid file the
+// proof waits for, so a retry never reads the previous attempt's stale file.
 func runSignalled(
-	t *testing.T, sig syscall.Signal, env []string, prove proveBlocked, args ...string,
+	t *testing.T, sig syscall.Signal, env []string, reset func(), prove proveBlocked, args ...string,
 ) signalRun {
 	t.Helper()
 	var result signalRun
 	for attempt := 0; attempt < 3; attempt++ {
+		if reset != nil {
+			reset()
+		}
 		result = runUntilSignal(t, sig, env, prove, args...)
 		if result.exitCode != -1 {
 			return result
 		}
 	}
 	return result
+}
+
+// resetPidFile kills the stub recorded in the pid file and removes the file,
+// so the next attempt's waitForFile sees only a freshly written pid.
+func resetPidFile(pidFile string) func() {
+	return func() {
+		killPidFile(pidFile)
+		_ = os.Remove(pidFile)
+	}
 }
 
 func signalEnv(overrides map[string]string) []string {
@@ -283,7 +296,7 @@ func TestSyncStopsOnSignalWhenHookHoldsPipes(t *testing.T) {
 				"GIT_AI_SYNC_STRATEGY":      "",
 				"LOG_LEVEL":                 "",
 			})
-			result := runSignalled(t, sig, env, waitForFile(pidFile), "sync", repo)
+			result := runSignalled(t, sig, env, resetPidFile(pidFile), waitForFile(pidFile), "sync", repo)
 			requireNonZeroWithin(t, result, sig)
 		})
 	}
@@ -301,7 +314,7 @@ func TestInstallStopsOnSignalWaitingOnLaunchctl(t *testing.T) {
 				"HOME": home,
 				"PATH": stubDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 			})
-			result := runSignalled(t, sig, env, waitForFile(pidFile), "install")
+			result := runSignalled(t, sig, env, resetPidFile(pidFile), waitForFile(pidFile), "install")
 			requireNonZeroWithin(t, result, sig)
 		})
 	}
@@ -326,7 +339,7 @@ func TestUninstallStopsOnSignalWaitingOnLaunchctl(t *testing.T) {
 				"HOME": home,
 				"PATH": stubDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 			})
-			result := runSignalled(t, sig, env, waitForFile(pidFile), "uninstall")
+			result := runSignalled(t, sig, env, resetPidFile(pidFile), waitForFile(pidFile), "uninstall")
 			requireNonZeroWithin(t, result, sig)
 		})
 	}
@@ -342,7 +355,7 @@ func TestDaemonCommandsExitZeroOnSignal(t *testing.T) {
 					"HOME":                 t.TempDir(),
 					"GIT_AI_SYNC_INTERVAL": "30",
 				})
-				result := runSignalled(t, sig, env, waitForOutput("Starting watch mode"), "watch", repo)
+				result := runSignalled(t, sig, env, nil, waitForOutput("Starting watch mode"), "watch", repo)
 				requireZeroWithin(t, result, sig)
 			})
 			t.Run("supervise", func(t *testing.T) {
@@ -353,7 +366,7 @@ func TestDaemonCommandsExitZeroOnSignal(t *testing.T) {
 				env := signalEnv(map[string]string{
 					"HOME": home,
 				})
-				result := runSignalled(t, sig, env, waitForOutput("supervise started"), "supervise", "--config", configPath)
+				result := runSignalled(t, sig, env, nil, waitForOutput("supervise started"), "supervise", "--config", configPath)
 				requireZeroWithin(t, result, sig)
 			})
 		})
