@@ -50,7 +50,7 @@ def derive_label(vault_dir: Path) -> str:
         vault_dir: Path to the vault directory
 
     Returns:
-        Label suffix, e.g. ``Path("/Users/bborbe/Documents/Obsidian/Personal")``
+        Label suffix, e.g. ``Path("$HOME/vaults/private-personal")``
         -> ``"personal"``
     """
     return re.sub(r"[^a-z0-9]+", "-", vault_dir.name.lower()).strip("-")

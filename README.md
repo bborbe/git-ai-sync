@@ -88,10 +88,10 @@ Quick example (launchd):
 
 ```bash
 # Install a per-vault launch agent (writes the plist, registers, starts the watcher)
-git-ai-sync setup-launchd ~/Documents/Obsidian/Personal
+git-ai-sync setup-launchd $HOME/vaults/private-personal
 
 # Tear it down again
-git-ai-sync remove-launchd ~/Documents/Obsidian/Personal
+git-ai-sync remove-launchd $HOME/vaults/private-personal
 ```
 
 See [`docs/launchd-service.md`](docs/launchd-service.md) for the full guide and the plist shape `setup-launchd` produces.

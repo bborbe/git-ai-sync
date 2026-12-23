@@ -35,8 +35,8 @@ The file names the absolute vault paths and the shared settings:
 
 ```yaml
 vaults:
-  - /Users/me/Documents/Obsidian/Personal
-  - /Users/me/Documents/Obsidian/Work
+  - $HOME/vaults/private-personal
+  - $HOME/vaults/Work
 interval: 30
 max_wait: 300
 strategy: merge
