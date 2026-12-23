@@ -10,6 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
+- fix: wait up to 30 s (10 × 3 s polls) for a live `.git/index.lock` held by a concurrent writer to be released and retry once, logging a WARN instead of an ERROR
 - docs: name the new vaults folder in README, docs and tests
 
 ## v0.21.4

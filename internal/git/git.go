@@ -380,6 +380,12 @@ func ClearStaleIndexLock(ctx context.Context, repo string, now time.Time, maxAge
 	return true, nil
 }
 
+// IndexLockPresent reports whether .git/index.lock exists.
+func IndexLockPresent(repo string) bool {
+	_, err := os.Stat(filepath.Join(repo, ".git", "index.lock"))
+	return err == nil
+}
+
 // indexLockHeld reports whether any process holds lockPath open. lsof -t prints
 // the holding pids and exits 1 when no process has the file open.
 func indexLockHeld(ctx context.Context, lockPath string) (bool, error) {
