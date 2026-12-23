@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- name the new vaults folder in README, docs and tests
+- docs: name the new vaults folder in README, docs and tests
 
 ## v0.21.4
 
