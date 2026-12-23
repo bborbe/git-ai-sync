@@ -19,7 +19,7 @@ from git_ai_sync.launchd import (
 )
 
 _BINARY = Path("/usr/local/bin/git-ai-sync")
-_VAULT = Path("/Users/bborbe/Documents/Obsidian/Personal")
+_VAULT = Path("$HOME/vaults/private-personal")
 
 
 class _FakeResult:
@@ -35,7 +35,7 @@ class TestDeriveLabel:
     @pytest.mark.parametrize(
         ("vault_dir", "expected"),
         [
-            (Path("/Users/bborbe/Documents/Obsidian/Personal"), "personal"),
+            (Path("$HOME/vaults/private-personal"), "private-personal"),
             (Path("/x/Path With.Spaces"), "path-with-spaces"),
             (Path("/x/y/Zoo"), "zoo"),
             (Path("/X/Y/ZooBAR"), "zoobar"),

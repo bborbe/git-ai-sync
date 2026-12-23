@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- docs: name the new vaults folder in README, docs and tests
+
 ## v0.21.4
 
 - fix: stop `git-ai-sync sync` waiting on the pipes a hook inherited when a signal cancels it (`exec.Cmd.WaitDelay`), and exit non-zero when SIGINT or SIGTERM cancels `sync`, `install` or `uninstall` (`watch` and `supervise` still exit 0)
