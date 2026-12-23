@@ -1,13 +1,16 @@
 package sync
 
 import (
+	"bytes"
 	"context"
 	stderrors "errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -875,6 +878,96 @@ func TestRunRetriesAfterIndexLockError(t *testing.T) {
 	}
 	if _, statErr := os.Stat(lock); !os.IsNotExist(statErr) {
 		t.Errorf("index.lock still exists: %v", statErr)
+	}
+}
+
+// signalBuffer is a concurrency-safe log sink that closes hit once needle
+// appears in the written output.
+type signalBuffer struct {
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	needle string
+	hit    chan struct{}
+	once   sync.Once
+}
+
+func newSignalBuffer(needle string) *signalBuffer {
+	return &signalBuffer{needle: needle, hit: make(chan struct{})}
+}
+
+func (b *signalBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n, err := b.buf.Write(p)
+	if strings.Contains(b.buf.String(), b.needle) {
+		b.once.Do(func() { close(b.hit) })
+	}
+	return n, err
+}
+
+func (b *signalBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestRunRetriesAfterHeldIndexLockReleased(t *testing.T) {
+	f := newFixture(t)
+	clk := fakeClock()
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatalf("open index.lock: %v", err)
+	}
+	fresh := clk.Now()
+	if err := os.Chtimes(lock, fresh, fresh); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	origAttempts, origInterval := heldIndexLockAttempts, heldIndexLockInterval
+	heldIndexLockAttempts, heldIndexLockInterval = 20, 5*time.Millisecond
+	defer func() {
+		heldIndexLockAttempts, heldIndexLockInterval = origAttempts, origInterval
+	}()
+
+	logs := newSignalBuffer("index lock held, retrying")
+	logger := slog.New(slog.NewTextHandler(logs, nil))
+	// A concurrent writer holds the lock until the cycle reports it as held,
+	// then releases it during the wait — the cycle must retry and succeed
+	// without logging an ERROR.
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		select {
+		case <-logs.hit:
+		case <-time.After(15 * time.Second):
+		}
+		_ = file.Close()
+		_ = os.Remove(lock)
+	}()
+	writeFile(t, f.clone, "note.md", "hello\nlocal edit\n")
+
+	result, err := Run(context.Background(), f.clone, Options{
+		Strategy:      git.StrategyMerge,
+		CommitPrefix:  "auto",
+		PullWhenClean: true,
+		Clock:         clk,
+		Logger:        logger,
+	})
+	<-released
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !result.Committed || !result.Pushed {
+		t.Errorf("unexpected result: %+v", result)
+	}
+	if _, statErr := os.Stat(lock); !os.IsNotExist(statErr) {
+		t.Errorf("index.lock still exists: %v", statErr)
+	}
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("held lock logged an ERROR: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "index lock held, retrying") {
+		t.Errorf("missing held-lock retry warning: %s", logs.String())
 	}
 }
 

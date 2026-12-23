@@ -61,16 +61,49 @@ func Run(ctx context.Context, repo string, opts Options) (Result, error) {
 	}
 	result, err := runOnce(ctx, repo, opts)
 	if err != nil && git.IsIndexLockError(err) {
-		removed, clearErr := git.ClearStaleIndexLock(ctx, repo, clk.Now(), 0)
-		if clearErr != nil {
-			return result, errors.Wrapf(ctx, clearErr, "clear index lock after %v", err)
-		}
-		if removed {
-			logger.Warn("removed stale index lock after lock error", "repo", repo)
+		if waitForIndexLock(ctx, repo, logger, clk) {
+			logger.Warn("index lock released, retrying", "repo", repo)
 			return runOnce(ctx, repo, opts)
 		}
 	}
 	return result, err
+}
+
+// heldIndexLockAttempts and heldIndexLockInterval bound how long a sync cycle
+// waits for a live .git/index.lock held by a concurrent writer to be released.
+var (
+	heldIndexLockAttempts = 10
+	heldIndexLockInterval = 3 * time.Second
+)
+
+// waitForIndexLock polls until a live .git/index.lock held by a concurrent
+// writer is released (or turns stale and is cleared), up to
+// heldIndexLockAttempts × heldIndexLockInterval. It reports whether a retry
+// may proceed. A held lock is a transient collision, so the retry logs a WARN,
+// never an ERROR.
+func waitForIndexLock(ctx context.Context, repo string, logger *slog.Logger, clk clock.Clock) bool {
+	for attempt := 1; attempt <= heldIndexLockAttempts; attempt++ {
+		if !git.IndexLockPresent(repo) {
+			return true
+		}
+		removed, err := git.ClearStaleIndexLock(ctx, repo, clk.Now(), 0)
+		if err != nil {
+			logger.Warn("stale index lock check failed", "repo", repo, "error", err)
+		} else if removed {
+			logger.Warn("removed stale index lock after lock error", "repo", repo)
+			return true
+		}
+		if attempt == heldIndexLockAttempts {
+			break
+		}
+		logger.Warn("index lock held, retrying", "repo", repo, "attempt", attempt)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(heldIndexLockInterval):
+		}
+	}
+	return false
 }
 
 // clearStaleLock clears a stale index lock and logs the outcome. It reports

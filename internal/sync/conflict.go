@@ -22,12 +22,8 @@ func ResolveConflicts(ctx context.Context, repo string) error {
 	clearStaleLock(ctx, repo, logger, clk.Now(), git.IndexLockAge)
 	err := resolveConflictsOnce(ctx, repo)
 	if err != nil && git.IsIndexLockError(err) {
-		removed, clearErr := git.ClearStaleIndexLock(ctx, repo, clk.Now(), 0)
-		if clearErr != nil {
-			return errors.Wrapf(ctx, clearErr, "clear index lock after %v", err)
-		}
-		if removed {
-			logger.Warn("removed stale index lock after lock error", "repo", repo)
+		if waitForIndexLock(ctx, repo, logger, clk) {
+			logger.Warn("index lock released, retrying", "repo", repo)
 			return resolveConflictsOnce(ctx, repo)
 		}
 	}
