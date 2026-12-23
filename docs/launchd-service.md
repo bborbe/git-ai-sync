@@ -35,8 +35,8 @@ The file names the absolute vault paths and the shared settings:
 
 ```yaml
 vaults:
-  - $HOME/vaults/private-personal
-  - $HOME/vaults/Work
+  - <HOME>/vaults/private-personal
+  - <HOME>/vaults/<vault>
 interval: 30
 max_wait: 300
 strategy: merge

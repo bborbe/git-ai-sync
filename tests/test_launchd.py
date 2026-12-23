@@ -35,7 +35,7 @@ class TestDeriveLabel:
     @pytest.mark.parametrize(
         ("vault_dir", "expected"),
         [
-            (Path("$HOME/vaults/private-personal"), "personal"),
+            (Path("$HOME/vaults/private-personal"), "private-personal"),
             (Path("/x/Path With.Spaces"), "path-with-spaces"),
             (Path("/x/y/Zoo"), "zoo"),
             (Path("/X/Y/ZooBAR"), "zoobar"),
