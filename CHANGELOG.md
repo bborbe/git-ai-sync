@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: retry a sync cycle up to 3 times after an index.lock error, waiting for the lock each time, so a fresh lock created by a concurrent writer during the first retry no longer fails with an ERROR
+
 ## v0.21.5
 
 - fix: wait up to 30 s (10 × 3 s polls) for a live `.git/index.lock` held by a concurrent writer to be released and retry once, logging a WARN instead of an ERROR
