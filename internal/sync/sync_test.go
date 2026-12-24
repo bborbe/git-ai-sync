@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	stderrors "errors"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -968,6 +969,81 @@ func TestRunRetriesAfterHeldIndexLockReleased(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "index lock held, retrying") {
 		t.Errorf("missing held-lock retry warning: %s", logs.String())
+	}
+}
+
+func TestRunRetriesAgainAfterRetryCollidesWithFreshIndexLock(t *testing.T) {
+	f := newFixture(t)
+	clk := fakeClock()
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatalf("open index.lock: %v", err)
+	}
+	fresh := clk.Now()
+	if err := os.Chtimes(lock, fresh, fresh); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	origAttempts, origInterval := heldIndexLockAttempts, heldIndexLockInterval
+	heldIndexLockAttempts, heldIndexLockInterval = 20, 5*time.Millisecond
+	defer func() {
+		heldIndexLockAttempts, heldIndexLockInterval = origAttempts, origInterval
+	}()
+
+	logs := newSignalBuffer("index lock released, retrying")
+	held := newSignalBuffer("index lock held, retrying")
+	logger := slog.New(slog.NewTextHandler(io.MultiWriter(logs, held), nil))
+	// A concurrent writer holds the lock until the cycle reports it as held,
+	// then releases it; a second writer creates a fresh lock as the first
+	// retry starts — the cycle must wait and retry again instead of logging an
+	// ERROR.
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		select {
+		case <-held.hit:
+		case <-time.After(15 * time.Second):
+		}
+		_ = file.Close()
+		_ = os.Remove(lock)
+	}()
+	collided := make(chan struct{})
+	go func() {
+		defer close(collided)
+		select {
+		case <-logs.hit:
+		case <-time.After(15 * time.Second):
+		}
+		second, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o644)
+		if err == nil {
+			_ = second.Close()
+		}
+	}()
+	writeFile(t, f.clone, "note.md", "hello\nlocal edit\n")
+
+	result, err := Run(context.Background(), f.clone, Options{
+		Strategy:      git.StrategyMerge,
+		CommitPrefix:  "auto",
+		PullWhenClean: true,
+		Clock:         clk,
+		Logger:        logger,
+	})
+	<-released
+	<-collided
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !result.Committed || !result.Pushed {
+		t.Errorf("unexpected result: %+v", result)
+	}
+	if _, statErr := os.Stat(lock); !os.IsNotExist(statErr) {
+		t.Errorf("index.lock still exists: %v", statErr)
+	}
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("retry collision logged an ERROR: %s", logs.String())
+	}
+	if n := strings.Count(logs.String(), "index lock released, retrying"); n < 2 {
+		t.Errorf("expected at least 2 retry warnings, got %d: %s", n, logs.String())
 	}
 }
 

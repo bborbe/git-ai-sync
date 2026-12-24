@@ -41,8 +41,8 @@ type Result struct {
 // Run performs one sync cycle. A stale .git/index.lock is cleared before the
 // cycle starts — including when the repository is mid-merge or mid-rebase, so
 // the conflict resolver can stage its resolution — and a cycle that still
-// fails on the lock clears it and retries once, so a killed git process cannot
-// wedge the repository.
+// fails on the lock clears it and retries up to indexLockRetries times, so a
+// killed git process or a concurrent writer cannot wedge the repository.
 func Run(ctx context.Context, repo string, opts Options) (Result, error) {
 	logger := opts.Logger
 	if logger == nil {
@@ -60,14 +60,20 @@ func Run(ctx context.Context, repo string, opts Options) (Result, error) {
 		return Result{}, errors.Wrapf(ctx, git.ErrConflict, "repository is still in a conflict state")
 	}
 	result, err := runOnce(ctx, repo, opts)
-	if err != nil && git.IsIndexLockError(err) {
-		if waitForIndexLock(ctx, repo, logger, clk) {
-			logger.Warn("index lock released, retrying", "repo", repo)
-			return runOnce(ctx, repo, opts)
+	for attempt := 1; attempt <= indexLockRetries && err != nil && git.IsIndexLockError(err); attempt++ {
+		if !waitForIndexLock(ctx, repo, logger, clk) {
+			break
 		}
+		logger.Warn("index lock released, retrying", "repo", repo, "attempt", attempt)
+		result, err = runOnce(ctx, repo, opts)
 	}
 	return result, err
 }
+
+// indexLockRetries bounds how many times a cycle retries after an index.lock
+// error. A retry can collide with a fresh lock created by a concurrent writer
+// (git-rest, another tool), so the cycle waits for the lock and retries again.
+var indexLockRetries = 3
 
 // heldIndexLockAttempts and heldIndexLockInterval bound how long a sync cycle
 // waits for a live .git/index.lock held by a concurrent writer to be released.
