@@ -638,3 +638,24 @@ func TestIsIndexLockError(t *testing.T) {
 		t.Error("nil error recognised as index.lock error")
 	}
 }
+
+func TestIsPushRejectedError(t *testing.T) {
+	fetchFirst := stderrors.New("git push: To github.com:bborbe/obsidian-agent.git\n ! [rejected] main -> main (fetch first)\nerror: failed to push some refs to 'github.com:bborbe/obsidian-agent.git'")
+	if !IsPushRejectedError(fetchFirst) {
+		t.Error("fetch-first rejection not recognised")
+	}
+	lockRef := stderrors.New("git push: To github.com:bborbe/obsidian-agent.git\n ! [remote rejected] main -> main (cannot lock ref 'refs/heads/main': is at abc but expected def)\nerror: failed to push some refs to 'github.com:bborbe/obsidian-agent.git'")
+	if !IsPushRejectedError(lockRef) {
+		t.Error("cannot-lock-ref rejection not recognised")
+	}
+	nonFF := stderrors.New("git push: ! [rejected] main -> main (non-fast-forward)\nerror: failed to push some refs")
+	if !IsPushRejectedError(nonFF) {
+		t.Error("non-fast-forward rejection not recognised")
+	}
+	if IsPushRejectedError(stderrors.New("git push: fatal: Authentication failed")) {
+		t.Error("auth failure recognised as push rejection")
+	}
+	if IsPushRejectedError(nil) {
+		t.Error("nil error recognised as push rejection")
+	}
+}

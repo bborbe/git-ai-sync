@@ -82,16 +82,18 @@ func runVault(ctx context.Context, opts Options, vault string, deps runnerDeps) 
 				}
 			}()
 			err := opts.WatchRun(ctx, watch.Options{
-				Path:             vault,
-				Interval:         opts.Config.Interval,
-				MaxWait:          opts.Config.MaxWait,
-				CommitPrefix:     opts.Config.CommitPrefix,
-				Strategy:         git.Strategy(opts.Config.Strategy),
-				Clock:            opts.Clock,
-				Logger:           opts.Logger,
-				Sleep:            opts.Sleep,
-				Runner:           opts.runnerFor(opts.Logger, deps),
-				ConflictResolver: sync.ResolveConflicts,
+				Path:         vault,
+				Interval:     opts.Config.Interval,
+				MaxWait:      opts.Config.MaxWait,
+				CommitPrefix: opts.Config.CommitPrefix,
+				Strategy:     git.Strategy(opts.Config.Strategy),
+				Clock:        opts.Clock,
+				Logger:       opts.Logger,
+				Sleep:        opts.Sleep,
+				Runner:       opts.runnerFor(opts.Logger, deps),
+				ConflictResolver: func(ctx context.Context, repo string) error {
+					return sync.ResolveConflictsWithStrategy(ctx, repo, git.Strategy(opts.Config.Strategy))
+				},
 				// The card reuses the stall dedup key git-ai-sync-<label>-stalled,
 				// keyed on the repository the runner reports, matching runnerFor's
 				// stall tracker. The vault is display text only.

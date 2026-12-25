@@ -335,6 +335,22 @@ func IsIndexLockError(err error) bool {
 	return strings.Contains(message, "index.lock") && strings.Contains(message, "File exists")
 }
 
+// IsPushRejectedError reports whether err is git refusing a push because the
+// remote branch moved since the last fetch — a non-fast-forward, a "fetch
+// first" rejection or a ref-lock race with a concurrent writer.
+func IsPushRejectedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	if !strings.Contains(message, "failed to push some refs") {
+		return false
+	}
+	return strings.Contains(message, "fetch first") ||
+		strings.Contains(message, "non-fast-forward") ||
+		strings.Contains(message, "cannot lock ref")
+}
+
 // renameFile is os.Rename, swapped in tests to simulate a lock vanishing
 // between the stat check and the rename.
 var renameFile = os.Rename

@@ -1047,6 +1047,68 @@ func TestRunRetriesAgainAfterRetryCollidesWithFreshIndexLock(t *testing.T) {
 	}
 }
 
+func TestPushWithRetryPullsAndRetriesAfterRejectedPush(t *testing.T) {
+	origPush := pushFn
+	defer func() {
+		pushFn = origPush
+	}()
+	var pushes, pulls int
+	var pulledStrategy git.Strategy
+	pushFn = func(ctx context.Context, repo string) error {
+		pushes++
+		if pushes < 3 {
+			return stderrors.New("git push: ! [rejected] main -> main (fetch first)\nerror: failed to push some refs to 'github.com:bborbe/obsidian-agent.git'")
+		}
+		return nil
+	}
+	pull := func(ctx context.Context, repo string, strategy git.Strategy) error {
+		pulls++
+		pulledStrategy = strategy
+		return nil
+	}
+	logs := newSignalBuffer("push rejected, pulling and retrying")
+	logger := slog.New(slog.NewTextHandler(logs, nil))
+	if err := pushWithRetry(context.Background(), "/tmp/repo", pull, git.StrategyRebase, logger); err != nil {
+		t.Fatalf("pushWithRetry: %v", err)
+	}
+	if pushes != 3 {
+		t.Errorf("pushes = %d, want 3", pushes)
+	}
+	if pulls != 2 {
+		t.Errorf("pulls = %d, want 2", pulls)
+	}
+	if pulledStrategy != git.StrategyRebase {
+		t.Errorf("pulled strategy = %v, want %v", pulledStrategy, git.StrategyRebase)
+	}
+	if !strings.Contains(logs.String(), "push rejected, pulling and retrying") {
+		t.Errorf("missing rejected-push warning: %s", logs.String())
+	}
+}
+
+func TestPushWithRetryDoesNotRetryNonRejection(t *testing.T) {
+	origPush := pushFn
+	defer func() {
+		pushFn = origPush
+	}()
+	var pushes, pulls int
+	authErr := stderrors.New("git push: fatal: Authentication failed")
+	pushFn = func(ctx context.Context, repo string) error {
+		pushes++
+		return authErr
+	}
+	pull := func(ctx context.Context, repo string, strategy git.Strategy) error {
+		pulls++
+		return nil
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := pushWithRetry(context.Background(), "/tmp/repo", pull, git.StrategyMerge, logger); !stderrors.Is(err, authErr) {
+		t.Fatalf("err = %v, want authErr", err)
+	}
+	if pushes != 1 || pulls != 0 {
+		t.Errorf("pushes = %d, pulls = %d; want 1, 0", pushes, pulls)
+	}
+}
+
 func TestRunClearsStaleIndexLockWhileInMerge(t *testing.T) {
 	f := newFixture(t)
 	seedConflict(t, f, "pull", "--no-rebase")
