@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.21.7
 
 - fix: when `git push` is rejected because the remote branch moved (fetch first, non-fast-forward, cannot lock ref), pull the remote branch again with the configured strategy (and the autostash pull variant on blocked paths) and retry the push up to 3 times, logging a WARN instead of an ERROR
 
