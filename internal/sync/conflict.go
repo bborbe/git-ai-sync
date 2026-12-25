@@ -20,17 +20,17 @@ func ResolveConflicts(ctx context.Context, repo string) error {
 	logger := slog.Default()
 	clk := clock.New()
 	clearStaleLock(ctx, repo, logger, clk.Now(), git.IndexLockAge)
-	err := resolveConflictsOnce(ctx, repo)
+	err := resolveConflictsOnce(ctx, repo, logger)
 	if err != nil && git.IsIndexLockError(err) {
 		if waitForIndexLock(ctx, repo, logger, clk) {
 			logger.Warn("index lock released, retrying", "repo", repo)
-			return resolveConflictsOnce(ctx, repo)
+			return resolveConflictsOnce(ctx, repo, logger)
 		}
 	}
 	return err
 }
 
-func resolveConflictsOnce(ctx context.Context, repo string) error {
+func resolveConflictsOnce(ctx context.Context, repo string, logger *slog.Logger) error {
 	files, err := git.ConflictedFiles(ctx, repo)
 	if err != nil {
 		return errors.Wrapf(ctx, err, "list conflicted files")
@@ -55,7 +55,7 @@ func resolveConflictsOnce(ctx context.Context, repo string) error {
 		}
 	}
 
-	if err := git.Push(ctx, repo); err != nil {
+	if err := pushWithRetry(ctx, repo, git.StrategyMerge, logger); err != nil {
 		return errors.Wrapf(ctx, err, "push after resolving conflicts")
 	}
 	return nil

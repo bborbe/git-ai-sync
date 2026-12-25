@@ -59,13 +59,13 @@ func Run(ctx context.Context, repo string, opts Options) (Result, error) {
 	if git.IsInMerge(repo) || git.IsInRebase(repo) {
 		return Result{}, errors.Wrapf(ctx, git.ErrConflict, "repository is still in a conflict state")
 	}
-	result, err := runOnce(ctx, repo, opts)
+	result, err := runOnce(ctx, repo, opts, logger)
 	for attempt := 1; attempt <= indexLockRetries && err != nil && git.IsIndexLockError(err); attempt++ {
 		if !waitForIndexLock(ctx, repo, logger, clk) {
 			break
 		}
 		logger.Warn("index lock released, retrying", "repo", repo, "attempt", attempt)
-		result, err = runOnce(ctx, repo, opts)
+		result, err = runOnce(ctx, repo, opts, logger)
 	}
 	return result, err
 }
@@ -74,6 +74,31 @@ func Run(ctx context.Context, repo string, opts Options) (Result, error) {
 // error. A retry can collide with a fresh lock created by a concurrent writer
 // (git-rest, another tool), so the cycle waits for the lock and retries again.
 var indexLockRetries = 3
+
+// pushRetries bounds how many times a rejected push pulls the remote branch
+// again and retries. A concurrent writer to the same remote (another bot,
+// another machine) can move the branch between our pull and push.
+var pushRetries = 3
+
+var (
+	pushFn      = git.Push
+	retryPullFn = git.Pull
+)
+
+// pushWithRetry pushes the current branch; when the push is rejected because
+// the remote moved (non-fast-forward, fetch first, cannot lock ref), it pulls
+// the remote branch again and retries up to pushRetries times.
+func pushWithRetry(ctx context.Context, repo string, strategy git.Strategy, logger *slog.Logger) error {
+	err := pushFn(ctx, repo)
+	for attempt := 1; attempt <= pushRetries && git.IsPushRejectedError(err); attempt++ {
+		logger.Warn("push rejected, pulling and retrying", "repo", repo, "attempt", attempt)
+		if pullErr := retryPullFn(ctx, repo, strategy); pullErr != nil {
+			return pullErr
+		}
+		err = pushFn(ctx, repo)
+	}
+	return err
+}
 
 // heldIndexLockAttempts and heldIndexLockInterval bound how long a sync cycle
 // waits for a live .git/index.lock held by a concurrent writer to be released.
@@ -126,18 +151,18 @@ func clearStaleLock(ctx context.Context, repo string, logger *slog.Logger, now t
 	return removed
 }
 
-func runOnce(ctx context.Context, repo string, opts Options) (Result, error) {
+func runOnce(ctx context.Context, repo string, opts Options, logger *slog.Logger) (Result, error) {
 	dirty, err := git.HasChanges(ctx, repo)
 	if err != nil {
 		return Result{}, err
 	}
 	if !dirty {
-		return runClean(ctx, repo, opts)
+		return runClean(ctx, repo, opts, logger)
 	}
-	return runDirty(ctx, repo, opts)
+	return runDirty(ctx, repo, opts, logger)
 }
 
-func runClean(ctx context.Context, repo string, opts Options) (Result, error) {
+func runClean(ctx context.Context, repo string, opts Options, logger *slog.Logger) (Result, error) {
 	if !opts.PullWhenClean {
 		return Result{NoChanges: true}, nil
 	}
@@ -150,7 +175,7 @@ func runClean(ctx context.Context, repo string, opts Options) (Result, error) {
 	}
 	pushed := false
 	if ahead {
-		if err := git.Push(ctx, repo); err != nil {
+		if err := pushWithRetry(ctx, repo, opts.Strategy, logger); err != nil {
 			return Result{Pulled: true}, err
 		}
 		pushed = true
@@ -158,7 +183,7 @@ func runClean(ctx context.Context, repo string, opts Options) (Result, error) {
 	return Result{Pulled: true, Pushed: pushed}, nil
 }
 
-func runDirty(ctx context.Context, repo string, opts Options) (Result, error) {
+func runDirty(ctx context.Context, repo string, opts Options, logger *slog.Logger) (Result, error) {
 	// Check before StageAll: a conflicted autostash leaves unmerged entries in
 	// the worktree, and git add . would sweep their conflict markers into the
 	// next commit. Stop and name the state instead.
@@ -186,7 +211,7 @@ func runDirty(ctx context.Context, repo string, opts Options) (Result, error) {
 			Blocked:    blocked,
 		}, err
 	}
-	if err := git.Push(ctx, repo); err != nil {
+	if err := pushWithRetry(ctx, repo, opts.Strategy, logger); err != nil {
 		return Result{
 			HadChanges: true,
 			Committed:  committed,
