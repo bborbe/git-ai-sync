@@ -1048,11 +1048,12 @@ func TestRunRetriesAgainAfterRetryCollidesWithFreshIndexLock(t *testing.T) {
 }
 
 func TestPushWithRetryPullsAndRetriesAfterRejectedPush(t *testing.T) {
-	origPush, origPull := pushFn, retryPullFn
+	origPush := pushFn
 	defer func() {
-		pushFn, retryPullFn = origPush, origPull
+		pushFn = origPush
 	}()
 	var pushes, pulls int
+	var pulledStrategy git.Strategy
 	pushFn = func(ctx context.Context, repo string) error {
 		pushes++
 		if pushes < 3 {
@@ -1060,13 +1061,14 @@ func TestPushWithRetryPullsAndRetriesAfterRejectedPush(t *testing.T) {
 		}
 		return nil
 	}
-	retryPullFn = func(ctx context.Context, repo string, strategy git.Strategy) error {
+	pull := func(ctx context.Context, repo string, strategy git.Strategy) error {
 		pulls++
+		pulledStrategy = strategy
 		return nil
 	}
 	logs := newSignalBuffer("push rejected, pulling and retrying")
 	logger := slog.New(slog.NewTextHandler(logs, nil))
-	if err := pushWithRetry(context.Background(), "/tmp/repo", git.StrategyMerge, logger); err != nil {
+	if err := pushWithRetry(context.Background(), "/tmp/repo", pull, git.StrategyRebase, logger); err != nil {
 		t.Fatalf("pushWithRetry: %v", err)
 	}
 	if pushes != 3 {
@@ -1075,15 +1077,18 @@ func TestPushWithRetryPullsAndRetriesAfterRejectedPush(t *testing.T) {
 	if pulls != 2 {
 		t.Errorf("pulls = %d, want 2", pulls)
 	}
+	if pulledStrategy != git.StrategyRebase {
+		t.Errorf("pulled strategy = %v, want %v", pulledStrategy, git.StrategyRebase)
+	}
 	if !strings.Contains(logs.String(), "push rejected, pulling and retrying") {
 		t.Errorf("missing rejected-push warning: %s", logs.String())
 	}
 }
 
 func TestPushWithRetryDoesNotRetryNonRejection(t *testing.T) {
-	origPush, origPull := pushFn, retryPullFn
+	origPush := pushFn
 	defer func() {
-		pushFn, retryPullFn = origPush, origPull
+		pushFn = origPush
 	}()
 	var pushes, pulls int
 	authErr := stderrors.New("git push: fatal: Authentication failed")
@@ -1091,12 +1096,12 @@ func TestPushWithRetryDoesNotRetryNonRejection(t *testing.T) {
 		pushes++
 		return authErr
 	}
-	retryPullFn = func(ctx context.Context, repo string, strategy git.Strategy) error {
+	pull := func(ctx context.Context, repo string, strategy git.Strategy) error {
 		pulls++
 		return nil
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := pushWithRetry(context.Background(), "/tmp/repo", git.StrategyMerge, logger); !stderrors.Is(err, authErr) {
+	if err := pushWithRetry(context.Background(), "/tmp/repo", pull, git.StrategyMerge, logger); !stderrors.Is(err, authErr) {
 		t.Fatalf("err = %v, want authErr", err)
 	}
 	if pushes != 1 || pulls != 0 {

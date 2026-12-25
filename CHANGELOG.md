@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- fix: when `git push` is rejected because the remote branch moved (fetch first, non-fast-forward, cannot lock ref), pull the remote branch again and retry the push up to 3 times, logging a WARN instead of an ERROR
+- fix: when `git push` is rejected because the remote branch moved (fetch first, non-fast-forward, cannot lock ref), pull the remote branch again with the configured strategy (and the autostash pull variant on blocked paths) and retry the push up to 3 times, logging a WARN instead of an ERROR
 
 ## v0.21.6
 

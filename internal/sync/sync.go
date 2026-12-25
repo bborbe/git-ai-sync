@@ -80,19 +80,23 @@ var indexLockRetries = 3
 // another machine) can move the branch between our pull and push.
 var pushRetries = 3
 
-var (
-	pushFn      = git.Push
-	retryPullFn = git.Pull
-)
+var pushFn = git.Push
 
 // pushWithRetry pushes the current branch; when the push is rejected because
 // the remote moved (non-fast-forward, fetch first, cannot lock ref), it pulls
-// the remote branch again and retries up to pushRetries times.
-func pushWithRetry(ctx context.Context, repo string, strategy git.Strategy, logger *slog.Logger) error {
+// the remote branch again with the caller's pull variant and strategy and
+// retries up to pushRetries times.
+func pushWithRetry(
+	ctx context.Context,
+	repo string,
+	pull func(context.Context, string, git.Strategy) error,
+	strategy git.Strategy,
+	logger *slog.Logger,
+) error {
 	err := pushFn(ctx, repo)
 	for attempt := 1; attempt <= pushRetries && git.IsPushRejectedError(err); attempt++ {
 		logger.Warn("push rejected, pulling and retrying", "repo", repo, "attempt", attempt)
-		if pullErr := retryPullFn(ctx, repo, strategy); pullErr != nil {
+		if pullErr := pull(ctx, repo, strategy); pullErr != nil {
 			return pullErr
 		}
 		err = pushFn(ctx, repo)
@@ -175,7 +179,7 @@ func runClean(ctx context.Context, repo string, opts Options, logger *slog.Logge
 	}
 	pushed := false
 	if ahead {
-		if err := pushWithRetry(ctx, repo, opts.Strategy, logger); err != nil {
+		if err := pushWithRetry(ctx, repo, git.Pull, opts.Strategy, logger); err != nil {
 			return Result{Pulled: true}, err
 		}
 		pushed = true
@@ -211,7 +215,7 @@ func runDirty(ctx context.Context, repo string, opts Options, logger *slog.Logge
 			Blocked:    blocked,
 		}, err
 	}
-	if err := pushWithRetry(ctx, repo, opts.Strategy, logger); err != nil {
+	if err := pushWithRetry(ctx, repo, pull, opts.Strategy, logger); err != nil {
 		return Result{
 			HadChanges: true,
 			Committed:  committed,

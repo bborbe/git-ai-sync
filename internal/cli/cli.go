@@ -287,13 +287,15 @@ func newWatchCommand(ctx context.Context) *cobra.Command {
 			}
 			logger := logging.New(os.Stderr, cfg.LogLevel)
 			return watch.Run(commandContext(ctx, cmd), watch.Options{
-				Path:             pathArg(args),
-				Interval:         cfg.Interval,
-				MaxWait:          cfg.MaxWait,
-				CommitPrefix:     cfg.CommitPrefix,
-				Strategy:         git.Strategy(cfg.Strategy),
-				Logger:           logger,
-				ConflictResolver: sync.ResolveConflicts,
+				Path:         pathArg(args),
+				Interval:     cfg.Interval,
+				MaxWait:      cfg.MaxWait,
+				CommitPrefix: cfg.CommitPrefix,
+				Strategy:     git.Strategy(cfg.Strategy),
+				Logger:       logger,
+				ConflictResolver: func(ctx context.Context, repo string) error {
+					return sync.ResolveConflictsWithStrategy(ctx, repo, git.Strategy(cfg.Strategy))
+				},
 				// The CLI has no attention notifier.
 				ConflictAlert: nil,
 			})
