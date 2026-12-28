@@ -39,6 +39,10 @@ Add `/.git-ai-sync.lock` to each vault's `.gitignore`. The file holds the proces
 
 ## 3. Write the config
 
+```bash
+mkdir -p ~/.config/git-ai-sync ~/.config/systemd/user ~/.local/state/git-ai-sync
+```
+
 Create `~/.config/git-ai-sync/config.yaml` with mode `0600`. Vault paths must be absolute:
 
 ```yaml
