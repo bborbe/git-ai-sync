@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.21.8
 
 - docs: rewrite the systemd guide for one `supervise` service with the Go binary, and drop commands that no longer exist (`doctor`, `setup-launchd`, `remove-launchd`) from the README
 
