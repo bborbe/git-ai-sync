@@ -1,50 +1,74 @@
-# Run git-ai-sync as a user systemd service
+# Run the git-ai-sync supervisor as a Linux systemd user service
 
-Use this setup when you want `git-ai-sync watch ...` to stay running in the background across logins and reboots.
+One systemd user service runs `git-ai-sync supervise` for every configured vault: one unit, one config file, one log.
 
-## Why use a user service?
+## 1. Install the binary
 
-`git-ai-sync watch` is intended to run continuously. A user systemd service gives you:
-
-- automatic startup after boot/login
-- automatic restart if the watcher exits
-- one service per repository
-- easier status and log inspection
-
-## Prerequisites
-
-Install the tool first:
+With [Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux):
 
 ```bash
-uv tool install git+https://github.com/bborbe/git-ai-sync
+brew install --cask bborbe/tap/git-ai-sync
 ```
 
-Or upgrade an existing install:
+The binary is then `/home/linuxbrew/.linuxbrew/bin/git-ai-sync`; use that path in `ExecStart` below.
+
+Without Homebrew, download the latest release archive, verify its checksum and install the binary to `~/.local/bin`:
 
 ```bash
-uv tool upgrade git-ai-sync
+arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+archive="git-ai-sync_linux_${arch}.tar.gz"
+url=https://github.com/bborbe/git-ai-sync/releases/latest/download
+cd "$(mktemp -d)"
+curl -fsSLO "$url/$archive"
+curl -fsSLO "$url/checksums.txt"
+grep " $archive\$" checksums.txt | sha256sum -c - &&
+  tar -xzf "$archive" git-ai-sync &&
+  install -D -m 755 git-ai-sync ~/.local/bin/git-ai-sync
+~/.local/bin/git-ai-sync --version
 ```
 
-Verify the binary exists:
+## 2. Prepare the vaults
+
+Clone each vault with an SSH remote, so the service can push without a prompt:
 
 ```bash
-command -v git-ai-sync
+git clone git@github.com:<owner>/<vault>.git ~/vaults/<vault>
 ```
 
-## 1. Create a user service
+Add `/.git-ai-sync.lock` to each vault's `.gitignore`. The file holds the process id of the running watcher; if it is tracked, every machine commits its own.
 
-Example for a repository at `~/vault`:
+## 3. Write the config
 
-Create `~/.config/systemd/user/git-ai-sync-vault.service`:
+Create `~/.config/git-ai-sync/config.yaml` with mode `0600`. Vault paths must be absolute:
+
+```yaml
+vaults:
+  - /home/me/vaults/<vault>
+interval: 30
+max_wait: 300
+strategy: merge
+commit_prefix: auto
+log_level: INFO
+state_file: /home/me/.local/state/git-ai-sync/status.json
+```
+
+```bash
+chmod 0600 ~/.config/git-ai-sync/config.yaml
+```
+
+If the same vault is synced on another machine that pushes metrics, leave the `pushgateway` block out here. The metrics are labelled by vault only, so two machines overwrite each other and can hide a stall.
+
+## 4. Create and start the service
+
+Create `~/.config/systemd/user/git-ai-sync.service`:
 
 ```ini
 [Unit]
-Description=git-ai-sync for vault
-After=network-online.target
+Description=git-ai-sync
 
 [Service]
-Type=simple
-ExecStart=%h/.local/bin/git-ai-sync watch %h/vault --interval 30
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/git-ai-sync supervise --config %h/.config/git-ai-sync/config.yaml
 Restart=always
 RestartSec=10
 
@@ -52,38 +76,54 @@ RestartSec=10
 WantedBy=default.target
 ```
 
-Reload systemd and enable the service:
+`PATH` must contain the `claude` CLI, which resolves conflicts. To send it to another provider, add `Environment=` lines for `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`. Never put a token in the unit file.
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user enable --now git-ai-sync-vault.service
+systemctl --user enable --now git-ai-sync.service
 ```
 
-Check status:
+A user service stops when you log out and does not start at boot until you log in. To keep it running without a login, enable lingering:
 
 ```bash
-systemctl --user status git-ai-sync-vault.service --no-pager
+sudo loginctl enable-linger "$USER"
 ```
 
-## 2. Repeat for each repository
+## 5. Verify
 
-Create one service per repository.
-
-Example service names:
-
-- `git-ai-sync-vault.service`
-- `git-ai-sync-obsidian.service`
-- `git-ai-sync-family.service`
-
-Example `ExecStart` lines:
-
-```ini
-ExecStart=%h/.local/bin/git-ai-sync watch %h/vault --interval 30
-ExecStart=%h/.local/bin/git-ai-sync watch %h/obsidian-personal --interval 30
-ExecStart=%h/.local/bin/git-ai-sync watch %h/obsidian-family --interval 30
+```bash
+systemctl --user status git-ai-sync.service --no-pager
+journalctl --user -u git-ai-sync.service -f
 ```
 
-## 3. If `systemctl --user` fails with “Failed to connect to bus: No medium found”
+The log shows `supervise started` with the number of vaults, then one `Starting watch mode` line per vault. To confirm that commits reach the remote, compare after a cycle:
+
+```bash
+git -C ~/vaults/<vault> fetch
+git -C ~/vaults/<vault> status -sb
+```
+
+## Upgrade
+
+Run `brew upgrade --cask git-ai-sync`, or repeat the download from step 1. Then restart:
+
+```bash
+systemctl --user restart git-ai-sync.service
+```
+
+Restart the service after a config change, too.
+
+## Uninstall
+
+```bash
+systemctl --user disable --now git-ai-sync.service
+rm ~/.config/systemd/user/git-ai-sync.service
+systemctl --user daemon-reload
+```
+
+## Troubleshooting
+
+### If `systemctl --user` fails with “Failed to connect to bus: No medium found”
 
 This usually means the current shell is missing the user DBus environment.
 
@@ -97,7 +137,7 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 Then retry:
 
 ```bash
-systemctl --user restart git-ai-sync-vault.service
+systemctl --user restart git-ai-sync.service
 ```
 
 To make this available in future shells, add the exports to `~/.bashrc`:
@@ -113,68 +153,13 @@ Reload your shell:
 source ~/.bashrc
 ```
 
-## 4. Keep services running after logout
+### Service runs but nothing syncs
 
-On host-based installs, enable linger once as root:
-
-```bash
-sudo loginctl enable-linger $USER
-```
-
-Without linger, user services may stop when the user fully logs out.
-
-## 5. Verify the watcher is really running
-
-Check systemd status:
-
-```bash
-systemctl --user status git-ai-sync-vault.service --no-pager
-```
-
-Check the process list:
-
-```bash
-ps -ef | grep git-ai-sync | grep -v grep
-```
-
-You should see a `git-ai-sync watch ...` process for each configured repository.
-
-## 6. One-shot sync is different from the service
-
-This command runs a single sync and exits:
-
-```bash
-git-ai-sync sync /path/to/repo
-```
-
-That is useful for testing, but it does **not** replace the long-running watcher service.
-
-## Troubleshooting
-
-### Service starts but nothing syncs
-
-- verify the watched directory is a git repository
-- verify the repository has a configured remote
-- run `git-ai-sync doctor`
-- run `git-ai-sync sync /path/to/repo` once to test basic sync behavior
-
-### Service file exists but is not enabled
-
-Run:
-
-```bash
-systemctl --user enable --now <service-name>
-```
-
-### You upgraded git-ai-sync but the old watcher is still running
-
-Restart the user service:
-
-```bash
-systemctl --user restart <service-name>
-```
+- check the log for errors
+- verify that the vault has a remote and an upstream branch: `git status -sb` shows `master...origin/master`
+- run `git-ai-sync sync ~/vaults/<vault>` once
 
 ## Related
 
-- `README.md`
-- `git-ai-sync doctor`
+- [README](../README.md)
+- [launchd-service.md](launchd-service.md) — macOS equivalent
