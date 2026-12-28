@@ -4,11 +4,13 @@ Automatic Git repository sync with AI-powered conflict resolution.
 
 ## Install
 
+With Homebrew, on macOS and Linux:
+
 ```bash
 brew install --cask bborbe/tap/git-ai-sync
 ```
 
-Or install the binary straight from a release archive:
+Without Homebrew, from a release archive:
 
 ```bash
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -24,6 +26,8 @@ sudo install -m 0755 git-ai-sync /usr/local/bin/git-ai-sync
 ```bash
 brew upgrade --cask git-ai-sync
 ```
+
+For a release archive, repeat the download and install, then restart the background service.
 
 ## Install from local checkout
 
@@ -55,46 +59,29 @@ The `--strategy` flag supports `merge` (default) or `rebase`, and can be set via
 ## Verify Setup
 
 ```bash
-git-ai-sync doctor
+git-ai-sync --version
+git-ai-sync sync /path/to/repo
 ```
 
-Checks Claude Code CLI, Node.js, Git, and runs a live round-trip that prints the resolved model + base URL and asks the backend to self-identify. Use it after setting `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` to confirm alt-provider routing (e.g. MiniMax) actually reaches the intended backend rather than silently falling back to `api.anthropic.com`.
+`sync` runs one cycle and reports the outcome in its exit code.
 
-Example with MiniMax:
+Conflicts are resolved by the Claude Code CLI (`claude -p`), which inherits the environment. To use another provider, set `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` (and `ANTHROPIC_AUTH_TOKEN` if it needs one) for the process, and check that the CLI answers with them:
 
 ```bash
 ANTHROPIC_BASE_URL="https://api.minimax.io/anthropic" \
 ANTHROPIC_AUTH_TOKEN="sk-..." \
 ANTHROPIC_MODEL="MiniMax-M2.7" \
-git-ai-sync doctor
+claude -p "Reply with OK"
 ```
 
 ## Run in the Background
 
-For production-style usage, run one background service per repository so `git-ai-sync watch ...` stays active across sessions.
+`git-ai-sync supervise` runs one sync loop per configured vault in a single process. Run it as one background service; the vaults are listed in `~/.config/git-ai-sync/config.yaml`.
 
-| Platform | Guide |
-|----------|-------|
-| Linux (systemd) | [`docs/systemd-user-service.md`](docs/systemd-user-service.md) |
-| macOS (launchd) | [`docs/launchd-service.md`](docs/launchd-service.md) |
-
-Quick example (systemd):
-
-```bash
-systemctl --user enable --now git-ai-sync-vault.service
-```
-
-Quick example (launchd):
-
-```bash
-# Install a per-vault launch agent (writes the plist, registers, starts the watcher)
-git-ai-sync setup-launchd $HOME/vaults/private-personal
-
-# Tear it down again
-git-ai-sync remove-launchd $HOME/vaults/private-personal
-```
-
-See [`docs/launchd-service.md`](docs/launchd-service.md) for the full guide and the plist shape `setup-launchd` produces.
+| Platform | Guide | Start |
+|----------|-------|-------|
+| macOS (launchd) | [`docs/launchd-service.md`](docs/launchd-service.md) | `git-ai-sync install` |
+| Linux (systemd) | [`docs/systemd-user-service.md`](docs/systemd-user-service.md) | `systemctl --user enable --now git-ai-sync` |
 
 ## How It Works
 
@@ -153,7 +140,7 @@ The notifier is best-effort: a missing script, a non-zero exit, a timeout, or an
 
 The notifier is **disabled when the script is absent**. There is no enable/disable flag — a missing script path is the disable path. One startup warning names the missing path, and the sync loop then behaves exactly as it does without the feature.
 
-The alert is `watch`-mode only: `git-ai-sync sync`, `status`, and `doctor` are unaffected by the threshold.
+The alert is `watch`-mode only: `git-ai-sync sync` and `status` are unaffected by the threshold.
 
 The store protocol the alert depends on is documented in [`docs/attention-store.md`](docs/attention-store.md).
 
@@ -161,14 +148,13 @@ The store protocol the alert depends on is documented in [`docs/attention-store.
 
 **Watch mode shows no activity** — Verify the path is a git repository with a configured remote.
 
-**Conflict resolution fails** — Ensure Claude Code is authenticated (`claude login`). Run `git-ai-sync doctor` to diagnose.
+**Conflict resolution fails** — Ensure Claude Code is authenticated (`claude login`). Run `claude -p "Reply with OK"` in the same environment to diagnose.
 
 **Changes not syncing** — Debounce may be active while files changed recently, but it cannot defer a sync beyond the maximum wait (`GIT_AI_SYNC_MAX_WAIT`, default 300 s). Run `git-ai-sync sync` to force a one-time sync.
 
 ## Requirements
 
 - Git configured with a remote
-- [uv](https://docs.astral.sh/uv/) — `curl -LsSf https://astral.sh/uv/install.sh | sh`
 - Claude Code CLI — `npm install -g @anthropic-ai/claude-code`
 
 ## License
