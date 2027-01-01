@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -356,9 +357,9 @@ func IsPushRejectedError(err error) bool {
 var renameFile = os.Rename
 
 // ClearStaleIndexLock removes .git/index.lock when it is stale: older than
-// maxAge and not held open by any process (lsof -t reports none). A maxAge of
-// zero skips the age check and still requires no holder. It reports whether a
-// lock was removed.
+// maxAge and not held open by any process (indexLockHeld reports none). A maxAge
+// of zero skips the age check and still requires no holder. It reports whether
+// a lock was removed.
 //
 // Removal renames the lock aside before unlinking it: a plain unlink can fail
 // with EPERM where a rename succeeds (observed on a vault lock 2026-12-14), and
@@ -402,9 +403,15 @@ func IndexLockPresent(repo string) bool {
 	return err == nil
 }
 
-// indexLockHeld reports whether any process holds lockPath open. lsof -t prints
-// the holding pids and exits 1 when no process has the file open.
+// indexLockHeld reports whether any process holds lockPath open. On Linux it
+// scans /proc/<pid>/fd instead of calling lsof: busybox's lsof (alpine) ignores
+// -t and the path and lists every open file, so any stale lock would read as
+// held. Elsewhere it uses lsof -t, which prints the holding pids and exits 1
+// when no process has the file open.
 func indexLockHeld(ctx context.Context, lockPath string) (bool, error) {
+	if runtime.GOOS == "linux" {
+		return procHoldsLock(ctx, lockPath)
+	}
 	out, err := exec.CommandContext(ctx, "lsof", "-t", lockPath).Output()
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -414,6 +421,61 @@ func indexLockHeld(ctx context.Context, lockPath string) (bool, error) {
 		return false, errors.Wrapf(ctx, err, "lsof %s", lockPath)
 	}
 	return strings.TrimSpace(string(out)) != "", nil
+}
+
+// procRoot is the process filesystem, swapped in tests to simulate its absence.
+var procRoot = "/proc"
+
+// procHoldsLock reports whether any process has lockPath open by comparing the
+// files behind /proc/<pid>/fd with the lock itself, so the path a holder used
+// does not matter. Processes whose fd directory is unreadable (another uid) are
+// skipped. An unreadable /proc is an error, not "no holder": the caller then
+// keeps the lock.
+func procHoldsLock(ctx context.Context, lockPath string) (bool, error) {
+	lock, err := os.Stat(lockPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, errors.Wrapf(ctx, err, "stat index lock %s", lockPath)
+	}
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return false, errors.Wrapf(ctx, err, "read %s", procRoot)
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return false, errors.Wrapf(ctx, ctx.Err(), "scan /proc")
+		}
+		if !entry.IsDir() || !isPID(entry.Name()) {
+			continue
+		}
+		fdDir := filepath.Join(procRoot, entry.Name(), "fd")
+		fds, err := os.ReadDir(fdDir)
+		if err != nil {
+			continue
+		}
+		for _, fd := range fds {
+			open, err := os.Stat(filepath.Join(fdDir, fd.Name()))
+			if err == nil && os.SameFile(lock, open) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// isPID reports whether name is a decimal process id directory name.
+func isPID(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // gitWaitDelay bounds how long runGit waits on the stdout/stderr pipes after

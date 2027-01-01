@@ -626,6 +626,46 @@ func TestClearStaleIndexLockKeepsHeldLock(t *testing.T) {
 	}
 }
 
+func TestClearStaleIndexLockKeepsHeldLockThroughSymlink(t *testing.T) {
+	f := newFixture(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(f.clone, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatalf("open index.lock: %v", err)
+	}
+	defer func() { _ = file.Close() }()
+	now := time.Now()
+	staleTime := now.Add(-2 * time.Minute)
+	if err := os.Chtimes(lock, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+
+	removed, err := ClearStaleIndexLock(context.Background(), link, now, IndexLockAge)
+	if err != nil {
+		t.Fatalf("ClearStaleIndexLock: %v", err)
+	}
+	if removed {
+		t.Error("held index.lock was removed through a symlinked repo path")
+	}
+}
+
+func TestProcHoldsLockFailsWithoutProc(t *testing.T) {
+	original := procRoot
+	defer func() { procRoot = original }()
+	procRoot = filepath.Join(t.TempDir(), "missing")
+	lock := filepath.Join(t.TempDir(), "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatalf("write index.lock: %v", err)
+	}
+	if _, err := procHoldsLock(context.Background(), lock); err == nil {
+		t.Error("an unreadable process filesystem was reported as no holder")
+	}
+}
+
 func TestIsIndexLockError(t *testing.T) {
 	lockErr := stderrors.New("git add .: fatal: Unable to create '/vault/.git/index.lock': File exists.")
 	if !IsIndexLockError(lockErr) {
