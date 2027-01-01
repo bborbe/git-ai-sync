@@ -410,7 +410,7 @@ func IndexLockPresent(repo string) bool {
 // when no process has the file open.
 func indexLockHeld(ctx context.Context, lockPath string) (bool, error) {
 	if runtime.GOOS == "linux" {
-		return procHoldsLock(lockPath)
+		return procHoldsLock(ctx, lockPath)
 	}
 	out, err := exec.CommandContext(ctx, "lsof", "-t", lockPath).Output()
 	if err != nil {
@@ -423,47 +423,41 @@ func indexLockHeld(ctx context.Context, lockPath string) (bool, error) {
 	return strings.TrimSpace(string(out)) != "", nil
 }
 
-// procHoldsLock reports whether any process has lockPath open by reading the
-// /proc/<pid>/fd symlinks. Processes whose fd directory is unreadable (another
-// uid) are skipped. A missing /proc returns false rather than an error: the
-// caller then treats the lock as stale, which is the same outcome lsof's
-// "no holder" gives.
-func procHoldsLock(lockPath string) (bool, error) {
-	abs, err := filepath.Abs(lockPath)
-	if err != nil {
-		return false, err
-	}
-	// The fd symlinks carry the resolved path, so a repo reached through a
-	// symlink must be resolved too, or a held lock would read as stale.
-	abs, err = filepath.EvalSymlinks(abs)
+// procRoot is the process filesystem, swapped in tests to simulate its absence.
+var procRoot = "/proc"
+
+// procHoldsLock reports whether any process has lockPath open by comparing the
+// files behind /proc/<pid>/fd with the lock itself, so the path a holder used
+// does not matter. Processes whose fd directory is unreadable (another uid) are
+// skipped. An unreadable /proc is an error, not "no holder": the caller then
+// keeps the lock.
+func procHoldsLock(ctx context.Context, lockPath string) (bool, error) {
+	lock, err := os.Stat(lockPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
-		return false, err
+		return false, errors.Wrapf(ctx, err, "stat index lock %s", lockPath)
 	}
-	entries, err := os.ReadDir("/proc")
+	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
+		return false, errors.Wrapf(ctx, err, "read %s", procRoot)
 	}
 	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return false, errors.Wrapf(ctx, ctx.Err(), "scan /proc")
+		}
 		if !entry.IsDir() || !isPID(entry.Name()) {
 			continue
 		}
-		fdDir := filepath.Join("/proc", entry.Name(), "fd")
+		fdDir := filepath.Join(procRoot, entry.Name(), "fd")
 		fds, err := os.ReadDir(fdDir)
 		if err != nil {
 			continue
 		}
 		for _, fd := range fds {
-			target, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
-			if err != nil {
-				continue
-			}
-			if target == abs {
+			open, err := os.Stat(filepath.Join(fdDir, fd.Name()))
+			if err == nil && os.SameFile(lock, open) {
 				return true, nil
 			}
 		}

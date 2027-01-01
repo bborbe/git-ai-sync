@@ -653,6 +653,19 @@ func TestClearStaleIndexLockKeepsHeldLockThroughSymlink(t *testing.T) {
 	}
 }
 
+func TestProcHoldsLockFailsWithoutProc(t *testing.T) {
+	original := procRoot
+	defer func() { procRoot = original }()
+	procRoot = filepath.Join(t.TempDir(), "missing")
+	lock := filepath.Join(t.TempDir(), "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatalf("write index.lock: %v", err)
+	}
+	if _, err := procHoldsLock(context.Background(), lock); err == nil {
+		t.Error("an unreadable process filesystem was reported as no holder")
+	}
+}
+
 func TestIsIndexLockError(t *testing.T) {
 	lockErr := stderrors.New("git add .: fatal: Unable to create '/vault/.git/index.lock': File exists.")
 	if !IsIndexLockError(lockErr) {
