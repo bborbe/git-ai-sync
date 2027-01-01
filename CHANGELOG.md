@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.21.9
 
 - fix: detect the holder of `.git/index.lock` through `/proc` on Linux instead of `lsof` — busybox's `lsof` (alpine) ignores the path and lists every open file, so a stale lock was never cleared there
 
