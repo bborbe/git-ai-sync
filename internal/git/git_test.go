@@ -626,6 +626,33 @@ func TestClearStaleIndexLockKeepsHeldLock(t *testing.T) {
 	}
 }
 
+func TestClearStaleIndexLockKeepsHeldLockThroughSymlink(t *testing.T) {
+	f := newFixture(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(f.clone, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	lock := filepath.Join(f.clone, ".git", "index.lock")
+	file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatalf("open index.lock: %v", err)
+	}
+	defer func() { _ = file.Close() }()
+	now := time.Now()
+	staleTime := now.Add(-2 * time.Minute)
+	if err := os.Chtimes(lock, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+
+	removed, err := ClearStaleIndexLock(context.Background(), link, now, IndexLockAge)
+	if err != nil {
+		t.Fatalf("ClearStaleIndexLock: %v", err)
+	}
+	if removed {
+		t.Error("held index.lock was removed through a symlinked repo path")
+	}
+}
+
 func TestIsIndexLockError(t *testing.T) {
 	lockErr := stderrors.New("git add .: fatal: Unable to create '/vault/.git/index.lock': File exists.")
 	if !IsIndexLockError(lockErr) {
